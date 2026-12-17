@@ -69,7 +69,7 @@ GamePipeSender::SendResult GamePipeSender::send(std::uint8_t type, const std::ui
         return SendResult::offline;
 
     std::vector<std::uint8_t> message(header_size + size);
-    message[0] = 1;
+    message[0] = 2;
     message[1] = type;
     if (size != 0)
         std::memcpy(message.data() + header_size, payload, size);

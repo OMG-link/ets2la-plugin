@@ -32,7 +32,9 @@ private:
     void fine(const scs_telemetry_gameplay_event_t& gameplay);
     void publish(NavigationState next);
     GamePipeSender::Connection poll();
+    void write_full_state();
     bool send(std::uint8_t type, const std::vector<std::uint8_t>& payload);
+    void close_pipe() noexcept;
     void stop_on_error(const char* reason) noexcept;
     void log(const char* reason) const noexcept;
 
@@ -41,13 +43,12 @@ private:
     const std::function<Lights()> lights_;
     const std::wstring pipe_name_;
     std::optional<GamePipeSender> sender_;
-    NavigationState state_;
-    std::optional<scs_value_dplacement_t> placement_;
-    std::optional<float> speed_;
-    std::uint64_t simulation_time_ = 0;
+    std::optional<NavigationState> committed_;
+    std::optional<NavigationState> transmitted_;
+    Telemetry sampled_;
+    Reported<std::optional<std::string>> truck_;
     std::size_t registered_events_ = 0;
     std::size_t registered_channels_ = 0;
-    bool paused_ = true;
     bool failed_ = false;
     bool state_too_large_ = false;
 };

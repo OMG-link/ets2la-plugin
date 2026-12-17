@@ -41,7 +41,6 @@ if (WIN32)
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE $<TARGET_OBJECTS:game_pipe_sender>)
 
     add_library(navigation_game_transport OBJECT
-        src/navigation_game_protocol.cpp src/navigation_game_session.cpp
         src/navigation_game_sources.cpp src/prism/common.cpp)
     target_include_directories(navigation_game_transport PRIVATE src vendor/scs_sdk/include)
     target_compile_features(navigation_game_transport PUBLIC cxx_std_20)
@@ -51,8 +50,9 @@ if (WIN32)
         src/navigation_game_main.cpp
         src/prism/controllers/base_ctrl.cpp src/prism/controllers/game_ctrl.cpp
         src/prism/navigation/gps_manager.cpp src/prism/traffic/game_traffic.cpp)
+    set(navigation_game_protocol_sources src/navigation_game_protocol.cpp src/navigation_game_session.cpp)
     add_library(navigation_game SHARED
-        ${navigation_game_startup_sources}
+        ${navigation_game_startup_sources} ${navigation_game_protocol_sources}
         src/memory/memory_utils.shared.cpp src/memory/memory_utils.win32.cpp
         navigation_game.def $<TARGET_OBJECTS:game_pipe_sender> $<TARGET_OBJECTS:navigation_game_transport>)
     target_include_directories(navigation_game PRIVATE src vendor/scs_sdk/include)
@@ -66,10 +66,10 @@ if (WIN32)
     target_compile_features(game_pipe_sender_test PRIVATE cxx_std_17)
     set_target_properties(game_pipe_sender_test PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_executable(navigation_game_sender_test tests/navigation_game_sender_test.cpp
-        ${navigation_game_startup_sources}
+        ${navigation_game_startup_sources} ${navigation_game_protocol_sources}
         $<TARGET_OBJECTS:game_pipe_sender> $<TARGET_OBJECTS:navigation_game_transport>)
-    target_include_directories(navigation_game_sender_test PRIVATE src vendor/scs_sdk/include)
-    target_compile_definitions(navigation_game_sender_test PRIVATE LINK_ETS2_NAV_GAME)
+    target_include_directories(navigation_game_sender_test PRIVATE src tests vendor/scs_sdk/include)
+    target_compile_definitions(navigation_game_sender_test PRIVATE LINK_ETS2_NAV_GAME LINK_ETS2_NAV_GAME_PROBE)
     target_compile_features(navigation_game_sender_test PRIVATE cxx_std_20)
     set_target_properties(navigation_game_sender_test PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_custom_target(game_communication_tests DEPENDS game_pipe_sender_test navigation_game_sender_test)

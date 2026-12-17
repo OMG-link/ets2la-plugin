@@ -1,4 +1,5 @@
 #include "navigation_game_session.hpp"
+#include "navigation_game_probe_metrics.hpp"
 #include "navigation_game_sources.hpp"
 #include "memory/memory_utils.hpp"
 #include "patterns.hpp"
@@ -68,6 +69,9 @@ struct Sdk {
     inline static std::map<std::string, std::pair<scs_telemetry_channel_callback_t, scs_context_t>> channels;
     inline static std::vector<std::string> logs;
     inline static bool fail_registration = false;
+    inline static bool paused = true;
+    inline static link_ets2_nav::Reported<std::optional<link_ets2_nav::Placement>> last_placement;
+    inline static link_ets2_nav::Reported<std::optional<float>> last_speed;
 
     static SCSAPI_VOID log(scs_log_type_t, scs_string_t reason) { logs.emplace_back(reason); }
 
@@ -90,7 +94,7 @@ struct Sdk {
         const auto expected_type = std::string_view(name) == SCS_TELEMETRY_TRUCK_CHANNEL_speed
             ? SCS_VALUE_TYPE_float : SCS_VALUE_TYPE_dplacement;
         if (index != SCS_U32_NIL || type != expected_type ||
-            flags != (SCS_TELEMETRY_CHANNEL_FLAG_each_frame | SCS_TELEMETRY_CHANNEL_FLAG_no_value) ||
+            flags != SCS_TELEMETRY_CHANNEL_FLAG_no_value ||
             (fail_registration && !channels.empty()))
             return SCS_RESULT_generic_error;
         return channels.emplace(name, std::make_pair(callback, context)).second
@@ -105,12 +109,29 @@ struct Sdk {
 
     static void event(scs_event_t event, const void* info = nullptr)
     {
+        if (event == SCS_TELEMETRY_EVENT_paused || event == SCS_TELEMETRY_EVENT_started)
+            paused = event == SCS_TELEMETRY_EVENT_paused;
         const auto [callback, context] = events.at(event);
         callback(event, info, context);
     }
 
     static void channel(scs_string_t name, const scs_value_t* value)
     {
+        if (std::string_view(name) == SCS_TELEMETRY_TRUCK_CHANNEL_speed) {
+            const link_ets2_nav::Reported<std::optional<float>> report{
+                true, value ? std::optional{value->value_float.value} : std::nullopt};
+            if (report == last_speed) return;
+            last_speed = report;
+        } else {
+            link_ets2_nav::Reported<std::optional<link_ets2_nav::Placement>> report{true, std::nullopt};
+            if (value) {
+                const auto& placement = value->value_dplacement;
+                report.value = link_ets2_nav::Placement{placement.position.x, placement.position.y,
+                    placement.position.z, placement.orientation.heading};
+            }
+            if (report == last_placement) return;
+            last_placement = report;
+        }
         const auto [callback, context] = channels.at(name);
         callback(name, SCS_U32_NIL, value, context);
     }
@@ -232,7 +253,8 @@ void fine(bool malformed)
     offence.assign(offence.size(), '#');
 }
 
-void frame(std::uint64_t time, const std::string& speed, bool speed_first, int fines = 0)
+void frame(std::uint64_t time, const std::string& speed, bool speed_first, int fines = 0,
+    const std::string& position = "100.25")
 {
     scs_telemetry_frame_start_t start{};
     start.simulation_time = time;
@@ -242,20 +264,25 @@ void frame(std::uint64_t time, const std::string& speed, bool speed_first, int f
 
     scs_value_t placement{};
     placement.type = SCS_VALUE_TYPE_dplacement;
-    placement.value_dplacement.position = {100.25, -12.5, 7.125};
+    if (position != "skip" && position != "missing")
+        placement.value_dplacement.position = {std::stod(position), -12.5, 7.125};
     placement.value_dplacement.orientation.heading = 0.25f;
     scs_value_t velocity{};
     velocity.type = SCS_VALUE_TYPE_float;
-    if (speed != "missing")
+    if (speed != "missing" && speed != "skip")
         velocity.value_float.value = std::stof(speed);
     const auto send_speed = [&] {
-        Sdk::channel(SCS_TELEMETRY_TRUCK_CHANNEL_speed, speed == "missing" ? nullptr : &velocity);
+        if (speed != "skip")
+            Sdk::channel(SCS_TELEMETRY_TRUCK_CHANNEL_speed, speed == "missing" ? nullptr : &velocity);
         velocity = {};
     };
-    if (speed_first) send_speed();
-    Sdk::channel(SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, &placement);
-    placement = {};
-    if (!speed_first) send_speed();
+    if (!Sdk::paused) {
+        if (speed_first) send_speed();
+        if (position != "skip")
+            Sdk::channel(SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, position == "missing" ? nullptr : &placement);
+        placement = {};
+        if (!speed_first) send_speed();
+    }
     Sdk::event(SCS_TELEMETRY_EVENT_frame_end);
 }
 
@@ -300,6 +327,13 @@ int serve(const std::wstring& name, bool missing_nearby_prefabs)
         if (command == "logs") {
             for (const auto& log : Sdk::logs) std::cout << "log " << log << '\n';
             Sdk::logs.clear();
+        } else if (command == "profile") {
+            const auto& stats = link_ets2_nav::probe_metrics;
+            std::cout << "profile " << stats.event_callbacks << ' ' << stats.channel_callbacks << ' '
+                << stats.full_encodes << ' ' << stats.update_encodes << ' ' << stats.sent_bytes << ' '
+                << stats.collect_ns << ' ' << stats.encode_ns << '\n';
+        } else if (command == "reset-profile") {
+            link_ets2_nav::probe_metrics = {};
         } else if (command == "check-closed") {
             if (WaitNamedPipeW(name.c_str(), 1) || GetLastError() != ERROR_FILE_NOT_FOUND)
                 throw std::runtime_error("The game pipe is still present");
@@ -315,6 +349,13 @@ int serve(const std::wstring& name, bool missing_nearby_prefabs)
             if (kind == "unavailable" || kind == "empty") {
                 sources.route_available = kind == "empty";
                 sources.route_active = false;
+            } else if (kind == "trim") {
+                std::size_t count;
+                if (!(input >> count) || count >= sources.items.size())
+                    throw std::invalid_argument("Invalid route trim size");
+                sources.items.erase(sources.items.begin(), sources.items.begin() + count);
+                sources.task.physical_route_items.value = sources.items.data();
+                sources.task.physical_route_items.size = sources.items.size();
             } else {
                 std::vector<link_ets2_nav::RouteNode> data;
                 if (kind == "size") {
@@ -335,12 +376,23 @@ int serve(const std::wstring& name, bool missing_nearby_prefabs)
             sources.lights_from(count, state);
         } else if (command == "lights-unavailable") {
             sources.lights_available = false;
+        } else if (command == "light-value") {
+            std::size_t index;
+            std::uint32_t state;
+            float time;
+            if (!(input >> index >> state >> time)) throw std::invalid_argument("Invalid light value");
+            sources.rules.at(index).state = state;
+            sources.rules.at(index).state_time_remaining = time;
+        } else if (command == "swap-prefab-lights") {
+            std::swap(sources.instances.at(0), sources.instances.at(1));
         } else if (command == "frame") {
             std::uint64_t time;
             std::string speed, order;
             int fines;
             if (!(input >> time >> speed >> order >> fines)) throw std::invalid_argument("Invalid frame");
-            frame(time, speed, order == "speed-first", fines);
+            std::string position = "100.25";
+            input >> position;
+            frame(time, speed, order == "speed-first", fines, position);
         } else if (command == "fill") {
             for (std::uint64_t tick = 900; tick < 908; ++tick) {
                 sources.items[0].total_time_till_end = static_cast<float>(tick);

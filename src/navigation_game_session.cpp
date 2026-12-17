@@ -6,6 +6,10 @@
 #include <cstring>
 #include <stdexcept>
 
+#ifdef LINK_ETS2_NAV_GAME_PROBE
+#include "navigation_game_probe_metrics.hpp"
+#endif
+
 namespace link_ets2_nav {
 namespace {
 
@@ -23,6 +27,12 @@ const scs_value_t* attribute(const scs_named_value_t* attributes, const char* na
         if (std::strcmp(item->name, name) == 0)
             return item->value.type == type ? &item->value : nullptr;
     return nullptr;
+}
+
+template<class T>
+StateList<T> reported_list(std::optional<std::vector<T>> items)
+{
+    return {true, items ? std::make_shared<const std::vector<T>>(std::move(*items)) : nullptr};
 }
 
 }
@@ -46,7 +56,6 @@ NavigationGameSession::~NavigationGameSession()
 bool NavigationGameSession::start() noexcept
 {
     try {
-        sender_.emplace(pipe_name_.c_str());
         register_callbacks();
         return true;
     }
@@ -64,7 +73,7 @@ void NavigationGameSession::register_callbacks()
     }
     for (const auto& channel : channels) {
         if (sdk_.register_for_channel(channel.name, SCS_U32_NIL, channel.type,
-                SCS_TELEMETRY_CHANNEL_FLAG_each_frame | SCS_TELEMETRY_CHANNEL_FLAG_no_value,
+                SCS_TELEMETRY_CHANNEL_FLAG_no_value,
                 on_channel, this) != SCS_RESULT_ok)
             throw std::runtime_error("Could not register a navigation telemetry channel");
         ++registered_channels_;
@@ -75,6 +84,9 @@ SCSAPI_VOID NavigationGameSession::on_event(scs_event_t event, const void* info,
 {
     auto& session = *static_cast<NavigationGameSession*>(context);
     if (session.failed_) return;
+#ifdef LINK_ETS2_NAV_GAME_PROBE
+    ++probe_metrics.event_callbacks;
+#endif
     try { session.event(event, info); }
     catch (const std::exception& error) { session.stop_on_error(error.what()); }
     catch (...) { session.stop_on_error("Unexpected navigation telemetry event failure"); }
@@ -85,6 +97,9 @@ SCSAPI_VOID NavigationGameSession::on_channel(scs_string_t name, scs_u32_t,
 {
     auto& session = *static_cast<NavigationGameSession*>(context);
     if (session.failed_) return;
+#ifdef LINK_ETS2_NAV_GAME_PROBE
+    ++probe_metrics.channel_callbacks;
+#endif
     try { session.channel(name, value); }
     catch (const std::exception& error) { session.stop_on_error(error.what()); }
     catch (...) { session.stop_on_error("Unexpected navigation telemetry channel failure"); }
@@ -98,13 +113,10 @@ void NavigationGameSession::event(scs_event_t event, const void* info)
         break;
     case SCS_TELEMETRY_EVENT_paused:
     case SCS_TELEMETRY_EVENT_started:
-        paused_ = event == SCS_TELEMETRY_EVENT_paused;
-        publish({{paused_ ? TelemetryStatus::paused : TelemetryStatus::waiting}, state_.truck, {}, {}});
+        sampled_.paused = event == SCS_TELEMETRY_EVENT_paused;
         break;
     case SCS_TELEMETRY_EVENT_frame_start:
-        simulation_time_ = static_cast<const scs_telemetry_frame_start_t*>(info)->simulation_time;
-        placement_.reset();
-        speed_.reset();
+        sampled_.time = static_cast<const scs_telemetry_frame_start_t*>(info)->simulation_time;
         break;
     case SCS_TELEMETRY_EVENT_gameplay:
         fine(*static_cast<const scs_telemetry_gameplay_event_t*>(info));
@@ -118,11 +130,14 @@ void NavigationGameSession::event(scs_event_t event, const void* info)
 void NavigationGameSession::channel(scs_string_t name, const scs_value_t* value)
 {
     if (std::strcmp(name, SCS_TELEMETRY_TRUCK_CHANNEL_world_placement) == 0) {
-        placement_.reset();
-        if (value) placement_ = value->value_dplacement;
+        sampled_.placement = {true, std::nullopt};
+        if (value) {
+            const auto& placement = value->value_dplacement;
+            sampled_.placement.value = Placement{placement.position.x, placement.position.y,
+                placement.position.z, placement.orientation.heading};
+        }
     } else {
-        speed_.reset();
-        if (value) speed_ = value->value_float.value;
+        sampled_.speed = {true, value ? std::optional{value->value_float.value} : std::nullopt};
     }
 }
 
@@ -131,30 +146,30 @@ void NavigationGameSession::configure(const scs_telemetry_configuration_t& confi
     if (std::strcmp(configuration.id, SCS_TELEMETRY_CONFIG_truck) != 0)
         return;
 
-    NavigationState next{{paused_ ? TelemetryStatus::paused : TelemetryStatus::waiting}, {}, {}, {}};
+    truck_ = {true, std::nullopt};
     if (!configuration.attributes->name)
-        next.truck.emplace();
+        truck_.value.emplace();
     else if (const auto name = attribute(configuration.attributes, SCS_TELEMETRY_CONFIG_ATTRIBUTE_name,
             SCS_VALUE_TYPE_string); name && name->value_string.value)
-        next.truck.emplace(name->value_string.value);
-    publish(std::move(next));
+        truck_.value.emplace(name->value_string.value);
 }
 
 void NavigationGameSession::frame_end()
 {
-    if (paused_) {
-        if (poll() == GamePipeSender::Connection::new_connection)
-            send(full_state_type, encode_state(state_));
-        return;
+    NavigationState next{sampled_, truck_, {}, {}};
+    if (sampled_.paused) {
+        if (committed_) {
+            next.route = committed_->route;
+            next.lights = committed_->lights;
+        }
+    } else {
+#ifdef LINK_ETS2_NAV_GAME_PROBE
+        const ProbeTimer timing(probe_metrics.collect_ns);
+#endif
+        next.route = reported_list(route_());
+        next.lights = reported_list(lights_());
     }
-
-    Telemetry telemetry{TelemetryStatus::waiting};
-    if (placement_ && speed_) {
-        const auto& position = placement_->position;
-        telemetry = {TelemetryStatus::sampled, simulation_time_, position.x, position.y, position.z,
-            placement_->orientation.heading, *speed_};
-    }
-    publish({telemetry, state_.truck, route_(), lights_()});
+    publish(std::move(next));
 }
 
 void NavigationGameSession::fine(const scs_telemetry_gameplay_event_t& gameplay)
@@ -172,70 +187,90 @@ void NavigationGameSession::fine(const scs_telemetry_gameplay_event_t& gameplay)
     if (connection == GamePipeSender::Connection::listening)
         return;
     try {
-        if (connection == GamePipeSender::Connection::new_connection &&
-                !send(full_state_type, encode_state(state_)))
+        if (connection == GamePipeSender::Connection::new_connection)
+            write_full_state();
+        if (!transmitted_)
             return;
-        const auto payload = encode_fine(simulation_time_, amount->value_s64.value,
-            offence->value_string.value, state_.telemetry);
+        const auto payload = encode_fine(sampled_.time, amount->value_s64.value,
+            offence->value_string.value, committed_->telemetry);
         send(fine_type, payload);
     }
     catch (const std::length_error& error) {
         log(error.what());
-        sender_.reset();
+        close_pipe();
     }
 }
 
 void NavigationGameSession::publish(NavigationState next)
 {
-    const auto mask = state_changes(state_, next);
-    state_ = std::move(next);
-    if (mask == 0) {
-        if (poll() == GamePipeSender::Connection::new_connection)
-            send(full_state_type, encode_state(state_));
-        return;
-    }
-
-    bool full_fits = false;
+    committed_ = std::move(next);
     try {
-        const auto full = encode_state(state_);
-        full_fits = true;
-        state_too_large_ = false;
-        switch (poll()) {
-        case GamePipeSender::Connection::new_connection:
-            send(full_state_type, full);
-            break;
-        case GamePipeSender::Connection::connected:
-            send(state_update_type, encode_state(state_, mask));
-            break;
-        case GamePipeSender::Connection::listening:
-            break;
-        }
+        require_full_state_fits(*committed_);
     }
     catch (const std::length_error& error) {
         if (!state_too_large_) log(error.what());
-        state_too_large_ = !full_fits;
-        sender_.reset();
+        state_too_large_ = true;
+        close_pipe();
+        return;
+    }
+    state_too_large_ = false;
+
+    try {
+        const auto connection = poll();
+        if (connection == GamePipeSender::Connection::new_connection) {
+            write_full_state();
+        } else if (connection == GamePipeSender::Connection::connected && transmitted_) {
+            const auto payload = encode_update(*transmitted_, *committed_);
+            if (!payload.empty() && send(state_update_type, payload))
+                transmitted_ = committed_;
+        }
+    }
+    catch (const std::length_error& error) {
+        log(error.what());
+        close_pipe();
     }
 }
 
 GamePipeSender::Connection NavigationGameSession::poll()
 {
-    if (state_too_large_)
+    if (!committed_ || state_too_large_)
         return GamePipeSender::Connection::listening;
     if (!sender_)
         sender_.emplace(pipe_name_.c_str());
-    return sender_->poll_connection();
+    const auto connection = sender_->poll_connection();
+    if (connection != GamePipeSender::Connection::connected)
+        transmitted_.reset();
+    return connection;
+}
+
+void NavigationGameSession::write_full_state()
+{
+    if (send(full_state_type, encode_full_state(*committed_)))
+        transmitted_ = committed_;
 }
 
 bool NavigationGameSession::send(std::uint8_t type, const std::vector<std::uint8_t>& payload)
 {
-    return sender_->send(type, payload.data(), payload.size()) == GamePipeSender::SendResult::written;
+    if (sender_->send(type, payload.data(), payload.size()) != GamePipeSender::SendResult::written) {
+        transmitted_.reset();
+        return false;
+    }
+#ifdef LINK_ETS2_NAV_GAME_PROBE
+    probe_metrics.sent_bytes += payload.size() + 2;
+#endif
+    return true;
+}
+
+void NavigationGameSession::close_pipe() noexcept
+{
+    sender_.reset();
+    transmitted_.reset();
 }
 
 void NavigationGameSession::stop_on_error(const char* reason) noexcept
 {
     failed_ = true;
-    sender_.reset();
+    close_pipe();
     log(reason);
 }
 
