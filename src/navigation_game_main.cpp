@@ -42,6 +42,26 @@ bool scan_source(scs_log_t log, const char* unavailable, Scan scan)
 }
 }
 
+std::unique_ptr<link_ets2_nav::NavigationGameSession> link_ets2_nav::start_navigation_game(
+    const scs_telemetry_init_params_v101_t& sdk, std::function<Route()> read_sdk_route,
+    std::function<Lights()> read_traffic_lights, const wchar_t* pipe_name)
+{
+    const auto base = scan_source(sdk.common.log, "Game object sources are unavailable",
+        prism::base_ctrl_u::scan_instance);
+    const auto route = base && scan_source(sdk.common.log, "SDK route source is unavailable",
+        prism::game_ctrl_u::scan_patterns);
+    const auto lights = base &&
+        scan_source(sdk.common.log, "Nearby prefab source is unavailable", prism::base_ctrl_u::scan_nearby_kdop_items) &&
+        scan_source(sdk.common.log, "Traffic light source is unavailable", prism::game_traffic_u::scan_patterns);
+
+    auto next = std::make_unique<NavigationGameSession>(sdk,
+        [route, read = std::move(read_sdk_route)] { return route ? read() : std::nullopt; },
+        [lights, read = std::move(read_traffic_lights)] { return lights ? read() : std::nullopt; }, pipe_name);
+    if (!next->start())
+        return {};
+    return next;
+}
+
 SCSAPI_RESULT scs_telemetry_init(scs_u32_t version, const scs_telemetry_init_params_t* params)
 {
     if (version != SCS_TELEMETRY_VERSION_1_01)
@@ -50,16 +70,8 @@ SCSAPI_RESULT scs_telemetry_init(scs_u32_t version, const scs_telemetry_init_par
     try {
         if (!ets2la_plugin::supports_game_version(sdk.common.game_name))
             throw std::runtime_error("LinkEts2Nav.Game does not support this game version");
-        const auto base = scan_source(sdk.common.log, "Game object sources are unavailable",
-            [] { return prism::base_ctrl_u::scan_patterns(true); });
-        const auto route = base && scan_source(sdk.common.log, "SDK route source is unavailable",
-            prism::game_ctrl_u::scan_patterns);
-        const auto lights = base && scan_source(sdk.common.log, "Traffic light source is unavailable",
-            prism::game_traffic_u::scan_patterns);
-        auto next = std::make_unique<link_ets2_nav::NavigationGameSession>(sdk,
-            [route] { return route ? read_route() : std::nullopt; },
-            [lights] { return lights ? read_lights() : std::nullopt; });
-        if (!next->start())
+        auto next = link_ets2_nav::start_navigation_game(sdk, read_route, read_lights);
+        if (!next)
             return SCS_RESULT_generic_error;
         session = std::move(next);
         return SCS_RESULT_ok;

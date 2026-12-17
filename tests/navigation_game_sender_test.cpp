@@ -1,5 +1,7 @@
 #include "navigation_game_session.hpp"
 #include "navigation_game_sources.hpp"
+#include "memory/memory_utils.hpp"
+#include "patterns.hpp"
 #include "prism/management/item/node_item.hpp"
 #include "prism/management/item/prefab_item.hpp"
 #include "prism/management/item/segment.hpp"
@@ -17,6 +19,29 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+
+namespace ets2la_plugin::memory {
+// Provide the SDK route and traffic patterns but leave the nearby prefab pattern missing.
+uint64_t get_address_for_pattern(const char* pattern, uint64_t)
+{
+    const std::string_view requested(pattern);
+    static const uint32_t offset = 4;
+    const auto address = reinterpret_cast<uint64_t>(&offset);
+    if (requested == patterns::base_ctrl::pattern)
+        return address - patterns::base_ctrl::offset_game_actor;
+    if (requested == patterns::game_ctrl::gps_manager::pattern || requested == patterns::game_traffic::pattern)
+        return address;
+    if (requested == patterns::base_ctrl::nearby_kdop_items::pattern)
+        return 0;
+    throw std::invalid_argument("Unexpected navigation pattern");
+}
+
+uint64_t get_absolute_address_from_offset(uint64_t, uint64_t)
+{
+    static const std::uintptr_t game_object = 0;
+    return reinterpret_cast<uint64_t>(&game_object);
+}
+}
 
 namespace ets2la_plugin::prism {
 // The game normally supplies these vtables. The fixture owns the same object layouts.
@@ -234,7 +259,7 @@ void frame(std::uint64_t time, const std::string& speed, bool speed_first, int f
     Sdk::event(SCS_TELEMETRY_EVENT_frame_end);
 }
 
-int serve(const std::wstring& name)
+int serve(const std::wstring& name, bool missing_nearby_prefabs)
 {
     scs_telemetry_init_params_v101_t sdk{};
     sdk.common.log = Sdk::log;
@@ -243,12 +268,20 @@ int serve(const std::wstring& name)
     sdk.register_for_channel = Sdk::register_channel;
     sdk.unregister_from_channel = Sdk::unregister_channel;
     Sources sources;
-    auto session = std::make_unique<NavigationGameSession>(sdk,
-        [&] {
-            if (sources.throw_on_read) throw std::runtime_error("Simulated game source failure");
-            return sources.route();
-        }, [&] { return sources.lights(); }, name.c_str());
-    const auto started = session->start();
+    const auto route = [&] {
+        if (sources.throw_on_read) throw std::runtime_error("Simulated game source failure");
+        return sources.route();
+    };
+    const auto lights = [&] { return sources.lights(); };
+    std::unique_ptr<NavigationGameSession> session;
+    bool started;
+    if (missing_nearby_prefabs) {
+        session = link_ets2_nav::start_navigation_game(sdk, route, lights, name.c_str());
+        started = session != nullptr;
+    } else {
+        session = std::make_unique<NavigationGameSession>(sdk, route, lights, name.c_str());
+        started = session->start();
+    }
     if (started == Sdk::fail_registration)
         throw std::runtime_error("Unexpected SDK initialization result");
     if (!started) {
@@ -328,8 +361,9 @@ int wmain(int argc, wchar_t** argv)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     try {
         if (argc < 2 || argc > 3) throw std::invalid_argument("Expected a pipe name and optional mode");
-        Sdk::fail_registration = argc == 3 && std::wstring_view(argv[2]) == L"registration-failure";
-        return serve(LR"(\\.\pipe\)" + std::wstring(argv[1]));
+        const auto mode = argc == 3 ? std::wstring_view(argv[2]) : std::wstring_view{};
+        Sdk::fail_registration = mode == L"registration-failure";
+        return serve(LR"(\\.\pipe\)" + std::wstring(argv[1]), mode == L"missing-nearby-prefabs");
     }
     catch (const std::exception& error) {
         std::cerr << error.what() << std::endl;

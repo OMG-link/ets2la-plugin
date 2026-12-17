@@ -15,9 +15,9 @@ namespace ets2la_plugin::prism
     uint32_t base_ctrl_u::some_nearby_kdop_items_offset      = 0;
     uint32_t base_ctrl_u::some_nearby_non_ai_vehicles_offset = 0;
 
-    bool base_ctrl_u::scan_patterns(bool navigation_only)
+    bool base_ctrl_u::scan_instance()
     {
-        auto addr = memory::get_address_for_pattern( patterns::base_ctrl::pattern );
+        const auto addr = memory::get_address_for_pattern( patterns::base_ctrl::pattern );
 
         if ( addr == 0 )
         {
@@ -36,7 +36,12 @@ namespace ets2la_plugin::prism
         );
 #endif
 
-        addr = memory::get_address_for_pattern(
+        return true;
+    }
+
+    bool base_ctrl_u::scan_nearby_kdop_items()
+    {
+        const auto addr = memory::get_address_for_pattern(
             patterns::base_ctrl::nearby_kdop_items::pattern, patterns::base_ctrl::nearby_kdop_items::offset
         );
 
@@ -53,8 +58,13 @@ namespace ets2la_plugin::prism
         );
 #endif
 
-        if (navigation_only)
-            return true;
+        return true;
+    }
+
+    bool base_ctrl_u::scan_patterns()
+    {
+        scan_instance();
+        scan_nearby_kdop_items();
 
         const auto tmp_vehicles_addr = memory::get_address_for_pattern(
             patterns::base_ctrl::nearby_non_ai_vehicles::pattern, patterns::base_ctrl::nearby_non_ai_vehicles::offset

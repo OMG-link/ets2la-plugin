@@ -5,14 +5,17 @@
 
 #include <scssdk_telemetry.h>
 #include <functional>
+#include <memory>
 
 namespace link_ets2_nav {
 
 class NavigationGameSession {
 public:
+    static constexpr wchar_t default_pipe_name[] = LR"(\\.\pipe\LinkEts2Nav.Game)";
+
     NavigationGameSession(const scs_telemetry_init_params_v101_t& sdk,
         std::function<Route()> route, std::function<Lights()> lights,
-        const wchar_t* pipe_name = LR"(\\.\pipe\LinkEts2Nav.Game)");
+        const wchar_t* pipe_name = default_pipe_name);
     ~NavigationGameSession();
 
     bool start() noexcept;
@@ -48,5 +51,9 @@ private:
     bool failed_ = false;
     bool state_too_large_ = false;
 };
+
+std::unique_ptr<NavigationGameSession> start_navigation_game(const scs_telemetry_init_params_v101_t& sdk,
+    std::function<Route()> route, std::function<Lights()> lights,
+    const wchar_t* pipe_name = NavigationGameSession::default_pipe_name);
 
 }
