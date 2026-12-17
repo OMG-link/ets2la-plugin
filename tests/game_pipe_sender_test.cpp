@@ -34,7 +34,7 @@ void send_bad_message(const std::wstring& name, const std::wstring& kind)
         message[1] = 1;
     else if (kind == L"oversize")
         message.resize(GamePipeSender::max_message_size + 1);
-    else
+    else if (kind.rfind(L"raw-", 0) != 0)
         throw std::invalid_argument("Unknown malformed message");
 
     // This fixture deliberately bypasses the production sender's header and length checks.
@@ -46,9 +46,24 @@ void send_bad_message(const std::wstring& name, const std::wstring& kind)
 
     std::cout << "ready" << std::endl;
     const auto connected = ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
-    DWORD written = 0;
-    const auto size = static_cast<DWORD>(message.size());
-    const auto sent = connected && WriteFile(pipe, message.data(), size, &written, nullptr) && written == size;
+    const auto write = [pipe](const std::vector<std::uint8_t>& bytes) {
+        DWORD written = 0;
+        const auto size = static_cast<DWORD>(bytes.size());
+        return WriteFile(pipe, bytes.data(), size, &written, nullptr) && written == size;
+    };
+    auto sent = connected;
+    if (kind.rfind(L"raw-", 0) == 0) {
+        std::wistringstream sequence(kind.substr(4));
+        for (std::wstring hex; std::getline(sequence, hex, L'_');) {
+            message.clear();
+            if (hex.size() % 2 != 0) throw std::invalid_argument("Invalid raw message");
+            for (std::size_t i = 0; i < hex.size(); i += 2)
+                message.push_back(static_cast<std::uint8_t>(std::stoul(hex.substr(i, 2), nullptr, 16)));
+            sent = sent && write(message);
+        }
+    } else {
+        sent = sent && write(message);
+    }
     if (sent) {
         std::cout << "written" << std::endl;
         std::string stop;

@@ -30,6 +30,7 @@ GamePipeSender::GamePipeSender(const wchar_t* name)
 
 GamePipeSender::~GamePipeSender()
 {
+    DisconnectNamedPipe(pipe_);
     CloseHandle(pipe_);
 }
 
@@ -56,6 +57,11 @@ GamePipeSender::Connection GamePipeSender::poll_connection()
 
 GamePipeSender::SendResult GamePipeSender::send(const std::uint8_t* payload, std::size_t size)
 {
+    return send(0, payload, size);
+}
+
+GamePipeSender::SendResult GamePipeSender::send(std::uint8_t type, const std::uint8_t* payload, std::size_t size)
+{
     constexpr std::size_t header_size = 2;
     if (size > max_message_size - header_size)
         return SendResult::too_large;
@@ -64,7 +70,7 @@ GamePipeSender::SendResult GamePipeSender::send(const std::uint8_t* payload, std
 
     std::vector<std::uint8_t> message(header_size + size);
     message[0] = 1;
-    message[1] = 0;
+    message[1] = type;
     if (size != 0)
         std::memcpy(message.data() + header_size, payload, size);
 

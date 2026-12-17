@@ -1,5 +1,6 @@
 ﻿#include "core.hpp"
 #include "consts.hpp"
+#include "supported_game_version.hpp"
 
 #include "prism/input/input_mix.hpp"
 #include "prism/token.hpp"
@@ -362,11 +363,8 @@ namespace ets2la_plugin
         this->info("Expected game version: {}", GAME_VERSION);
 
         // parse GAME_VERSION from for example "1.55.x" to "1.55." (removing the "x" everywhere)
-        auto game_version_parsed = fmt::to_string(GAME_VERSION);
-        game_version_parsed.erase(std::remove(game_version_parsed.begin(), game_version_parsed.end(), 'x'), game_version_parsed.end());
-
         // search for the parsed game version in the game name which is for example: "Euro Truck Simulator 2 1.55.1.0s"
-        if (fmt::to_string(this->init_params_->common.game_name).find(game_version_parsed) == std::string::npos) {
+        if (!supports_game_version(this->init_params_->common.game_name)) {
             this->error("Detected unsupported game version: {}", fmt::to_string(this->init_params_->common.game_name));
             return false; // game version not supported, dont load plugin
         } else {

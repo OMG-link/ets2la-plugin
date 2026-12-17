@@ -114,7 +114,7 @@ namespace ets2la_plugin::prism
         static uint32_t some_nearby_kdop_items_offset;
         static uint32_t some_nearby_non_ai_vehicles_offset;
 
-        static bool scan_patterns();
+        static bool scan_patterns(bool navigation_only = false);
         static base_ctrl_u* get();
 
         array_dyn_t< class kdop_item_t* >* get_nearby_kdop_items() const;

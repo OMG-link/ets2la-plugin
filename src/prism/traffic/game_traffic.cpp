@@ -1,6 +1,8 @@
 #include "game_traffic.hpp"
 
+#ifndef LINK_ETS2_NAV_GAME
 #include "core.hpp"
+#endif
 #include "memory/memory_utils.hpp"
 #include "patterns.hpp"
 
@@ -19,9 +21,11 @@ namespace ets2la_plugin::prism
         }
         game_traffic_u::instance_ptr_address = memory::get_absolute_address_from_offset( addr );
 
+#ifndef LINK_ETS2_NAV_GAME
         CCore::g_instance->debug(
             "Found game_traffic @ +{:x}", memory::as_offset( game_traffic_u::instance_ptr_address )
         );
+#endif
 
         return true;
     }

@@ -20,6 +20,7 @@ public:
     // Call on the game thread before sending. A new connection can receive its initial state first.
     Connection poll_connection();
     SendResult send(const std::uint8_t* payload, std::size_t size);
+    SendResult send(std::uint8_t type, const std::uint8_t* payload, std::size_t size);
 
 private:
     void listen();

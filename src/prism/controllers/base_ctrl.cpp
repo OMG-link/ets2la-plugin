@@ -1,6 +1,8 @@
 #include "base_ctrl.hpp"
 
+#ifndef LINK_ETS2_NAV_GAME
 #include "core.hpp"
+#endif
 #include "memory/memory_utils.hpp"
 #include "patterns.hpp"
 #include <stdexcept>
@@ -13,7 +15,7 @@ namespace ets2la_plugin::prism
     uint32_t base_ctrl_u::some_nearby_kdop_items_offset      = 0;
     uint32_t base_ctrl_u::some_nearby_non_ai_vehicles_offset = 0;
 
-    bool base_ctrl_u::scan_patterns()
+    bool base_ctrl_u::scan_patterns(bool navigation_only)
     {
         auto addr = memory::get_address_for_pattern( patterns::base_ctrl::pattern );
 
@@ -26,11 +28,13 @@ namespace ets2la_plugin::prism
         base_ctrl_u::game_actor_offset =
             *reinterpret_cast< uint32_t* >( addr + patterns::base_ctrl::offset_game_actor );
 
+#ifndef LINK_ETS2_NAV_GAME
         CCore::g_instance->debug(
             "Found base_ctrl @ +{:x} and game actor offset {:x}",
             memory::as_offset( base_ctrl_u::instance_ptr_address ),
             base_ctrl_u::game_actor_offset
         );
+#endif
 
         addr = memory::get_address_for_pattern(
             patterns::base_ctrl::nearby_kdop_items::pattern, patterns::base_ctrl::nearby_kdop_items::offset
@@ -43,9 +47,14 @@ namespace ets2la_plugin::prism
 
         base_ctrl_u::some_nearby_kdop_items_offset = *reinterpret_cast< uint32_t* >( addr );
 
+#ifndef LINK_ETS2_NAV_GAME
         CCore::g_instance->debug(
             "Found base_ctrl::some_nearby_kdop_items_offset {:x}", base_ctrl_u::some_nearby_kdop_items_offset
         );
+#endif
+
+        if (navigation_only)
+            return true;
 
         const auto tmp_vehicles_addr = memory::get_address_for_pattern(
             patterns::base_ctrl::nearby_non_ai_vehicles::pattern, patterns::base_ctrl::nearby_non_ai_vehicles::offset
@@ -57,10 +66,12 @@ namespace ets2la_plugin::prism
         }
         base_ctrl_u::some_nearby_non_ai_vehicles_offset = *reinterpret_cast< uint32_t* >( tmp_vehicles_addr );
 
+#ifndef LINK_ETS2_NAV_GAME
         CCore::g_instance->debug(
             "Found base_ctrl_u::some_nearby_non_ai_vehicles_offset {:x}",
             base_ctrl_u::some_nearby_non_ai_vehicles_offset
         );
+#endif
 
         return true;
     }

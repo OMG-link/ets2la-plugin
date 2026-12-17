@@ -1,7 +1,9 @@
 #include "memory_utils.hpp"
 
 #include <Windows.h>
+#ifndef LINK_ETS2_NAV_GAME
 #include "core.hpp"
+#endif
 
 namespace ets2la_plugin::memory
 {
@@ -22,6 +24,8 @@ namespace ets2la_plugin::memory
         );
         g_module_size = nt_header->OptionalHeader.SizeOfImage;
 
+#ifndef LINK_ETS2_NAV_GAME
         CCore::g_instance->debug( "Found game_base: {:x} size: {:x}", g_game_base, g_module_size );
+#endif
     }
 }

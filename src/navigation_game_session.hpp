@@ -1,0 +1,52 @@
+#pragma once
+
+#include "game_pipe_sender.hpp"
+#include "navigation_game_protocol.hpp"
+
+#include <scssdk_telemetry.h>
+#include <functional>
+
+namespace link_ets2_nav {
+
+class NavigationGameSession {
+public:
+    NavigationGameSession(const scs_telemetry_init_params_v101_t& sdk,
+        std::function<Route()> route, std::function<Lights()> lights,
+        const wchar_t* pipe_name = LR"(\\.\pipe\LinkEts2Nav.Game)");
+    ~NavigationGameSession();
+
+    bool start() noexcept;
+
+private:
+    static SCSAPI_VOID on_event(scs_event_t event, const void* info, scs_context_t context) noexcept;
+    static SCSAPI_VOID on_channel(scs_string_t name, scs_u32_t index,
+        const scs_value_t* value, scs_context_t context) noexcept;
+    void event(scs_event_t event, const void* info);
+    void register_callbacks();
+    void channel(scs_string_t name, const scs_value_t* value);
+    void configure(const scs_telemetry_configuration_t& configuration);
+    void frame_end();
+    void fine(const scs_telemetry_gameplay_event_t& gameplay);
+    void publish(NavigationState next);
+    GamePipeSender::Connection poll();
+    bool send(std::uint8_t type, const std::vector<std::uint8_t>& payload);
+    void stop_on_error(const char* reason) noexcept;
+    void log(const char* reason) const noexcept;
+
+    const scs_telemetry_init_params_v101_t sdk_;
+    const std::function<Route()> route_;
+    const std::function<Lights()> lights_;
+    const std::wstring pipe_name_;
+    std::optional<GamePipeSender> sender_;
+    NavigationState state_;
+    std::optional<scs_value_dplacement_t> placement_;
+    std::optional<float> speed_;
+    std::uint64_t simulation_time_ = 0;
+    std::size_t registered_events_ = 0;
+    std::size_t registered_channels_ = 0;
+    bool paused_ = true;
+    bool failed_ = false;
+    bool state_too_large_ = false;
+};
+
+}
