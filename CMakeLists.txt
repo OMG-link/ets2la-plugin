@@ -35,6 +35,20 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 if (WIN32)
+    add_library(game_pipe_sender OBJECT src/game_pipe_sender.cpp)
+    target_compile_features(game_pipe_sender PUBLIC cxx_std_17)
+    set_target_properties(game_pipe_sender PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE $<TARGET_OBJECTS:game_pipe_sender>)
+
+    add_executable(game_pipe_sender_test tests/game_pipe_sender_test.cpp $<TARGET_OBJECTS:game_pipe_sender>)
+    target_include_directories(game_pipe_sender_test PRIVATE src)
+    target_compile_features(game_pipe_sender_test PRIVATE cxx_std_17)
+    set_target_properties(game_pipe_sender_test PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    if (MSVC)
+        target_compile_options(game_pipe_sender PRIVATE /EHsc)
+        target_compile_options(game_pipe_sender_test PRIVATE /EHsc)
+    endif()
+
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE
         ./src/memory/memory_utils.win32.cpp
     )
