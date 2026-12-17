@@ -1,9 +1,7 @@
 #include "navigation_game_session.hpp"
 
 #include <common/scssdk_telemetry_common_configs.h>
-#include <common/scssdk_telemetry_common_gameplay_events.h>
-#include <common/scssdk_telemetry_truck_common_channels.h>
-#include <cstring>
+#include <algorithm>
 #include <stdexcept>
 
 #ifdef LINK_ETS2_NAV_GAME_PROBE
@@ -13,20 +11,50 @@
 namespace link_ets2_nav {
 namespace {
 
+static_assert(fields::Trailers == SCS_TELEMETRY_trailers_count);
+
 constexpr scs_event_t events[] = {SCS_TELEMETRY_EVENT_configuration, SCS_TELEMETRY_EVENT_paused,
     SCS_TELEMETRY_EVENT_started, SCS_TELEMETRY_EVENT_frame_start, SCS_TELEMETRY_EVENT_gameplay,
     SCS_TELEMETRY_EVENT_frame_end};
-constexpr struct Channel { scs_string_t name; scs_value_type_t type; } channels[] = {
-    {SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, SCS_VALUE_TYPE_dplacement},
-    {SCS_TELEMETRY_TRUCK_CHANNEL_speed, SCS_VALUE_TYPE_float}
-};
-
-const scs_value_t* attribute(const scs_named_value_t* attributes, const char* name, scs_value_type_t type)
+const scs_value_t* attribute(const scs_named_value_t* attributes, std::string_view name,
+    std::optional<scs_u32_t> index = std::nullopt)
 {
+    if (!attributes) return nullptr;
     for (auto item = attributes; item->name; ++item)
-        if (std::strcmp(item->name, name) == 0)
-            return item->value.type == type ? &item->value : nullptr;
+        if (name == item->name && (!index || item->index == *index))
+            return &item->value;
     return nullptr;
+}
+
+Configuration copy_configuration(const scs_named_value_t* attributes, fields::ConfigScope scope)
+{
+    if (!attributes)
+        return {true, nullptr};
+
+    auto copied = std::make_shared<Attributes>();
+    for (auto item = attributes; item->name; ++item) {
+        const auto entries = fields::attributes();
+        const auto field = std::find_if(entries.begin(), entries.end(), [&](const fields::Attribute& candidate) {
+            return (candidate.scope & scope) != 0 && candidate.name == item->name;
+        });
+        if (field == entries.end())
+            continue;
+
+        const auto index = item->index;
+        if (field->index_count == 0) {
+            // Older SDKs can also report selector.count at index 0.
+            if (field->name == "selector.count" && index == 0)
+                continue;
+            if (index != fields::SdkIndex)
+                throw std::runtime_error("Unexpected index on scalar SCS configuration attribute");
+        } else if (index >= field->index_count) {
+            throw std::runtime_error("SCS configuration attribute index is outside its SDK range");
+        }
+
+        if (!copied->emplace(AttributeKey{field->id, index}, fields::copy_value(field->type, item->value)).second)
+            throw std::runtime_error("Duplicate SCS configuration attribute");
+    }
+    return {true, std::move(copied)};
 }
 
 template<class T>
@@ -38,16 +66,17 @@ StateList<T> reported_list(std::optional<std::vector<T>> items)
 }
 
 NavigationGameSession::NavigationGameSession(const scs_telemetry_init_params_v101_t& sdk,
-    std::function<Route()> route, std::function<Lights()> lights, const wchar_t* pipe_name)
-    : sdk_(sdk), route_(std::move(route)), lights_(std::move(lights)), pipe_name_(pipe_name)
+    std::function<Route()> route, std::function<Lights()> lights, const wchar_t* pipe_name,
+    std::shared_ptr<const GameInfo> game)
+    : sdk_(sdk), route_(std::move(route)), lights_(std::move(lights)), pipe_name_(pipe_name), game_(std::move(game))
 {
 }
 
 NavigationGameSession::~NavigationGameSession()
 {
     while (registered_channels_ != 0) {
-        const auto& channel = channels[--registered_channels_];
-        sdk_.unregister_from_channel(channel.name, SCS_U32_NIL, channel.type);
+        const auto& channel = bindings_[--registered_channels_];
+        sdk_.unregister_from_channel(channel.name.c_str(), channel.key.index, fields::sdk_type(channel.field->type));
     }
     while (registered_events_ != 0)
         sdk_.unregister_from_event(events[--registered_events_]);
@@ -71,10 +100,39 @@ void NavigationGameSession::register_callbacks()
             throw std::runtime_error("Could not register a navigation telemetry event");
         ++registered_events_;
     }
-    for (const auto& channel : channels) {
-        if (sdk_.register_for_channel(channel.name, SCS_U32_NIL, channel.type,
-                SCS_TELEMETRY_CHANNEL_FLAG_no_value,
-                on_channel, this) != SCS_RESULT_ok)
+    const auto bind = [&](const fields::Channel& field) {
+        const bool trailer_channel = field.scope == fields::ChannelScope::Trailer;
+        const auto trailer_count = trailer_channel ? fields::Trailers : 1;
+        const auto index_count = field.index_count != 0 ? field.index_count : 1;
+        for (std::uint8_t trailer = 0; trailer < trailer_count; ++trailer) {
+            auto name = std::string(field.name);
+            if (trailer_channel)
+                name.insert(8, std::to_string(trailer) + ".");
+            for (std::uint32_t index = 0; index < index_count; ++index)
+                bindings_.push_back({this, {field.id, trailer, field.index_count != 0 ? index : SCS_U32_NIL}, &field, name});
+        }
+    };
+    const fields::Channel* selector = nullptr;
+    for (const auto& field : fields::channels()) {
+        if (field.name == "truck.hshifter.select")
+            selector = &field;
+        else
+            bind(field);
+    }
+    selector_bindings_ = bindings_.size();
+    if (!selector)
+        throw std::logic_error("Missing SCS h-shifter selector channel");
+    bind(*selector);
+    register_channels(selector_bindings_);
+}
+
+void NavigationGameSession::register_channels(std::size_t end)
+{
+    // The SDK retains these context addresses through unregister_from_channel.
+    while (registered_channels_ < end) {
+        auto& binding = bindings_[registered_channels_];
+        if (sdk_.register_for_channel(binding.name.c_str(), binding.key.index, fields::sdk_type(binding.field->type),
+                SCS_TELEMETRY_CHANNEL_FLAG_no_value, on_channel, &binding) != SCS_RESULT_ok)
             throw std::runtime_error("Could not register a navigation telemetry channel");
         ++registered_channels_;
     }
@@ -92,15 +150,16 @@ SCSAPI_VOID NavigationGameSession::on_event(scs_event_t event, const void* info,
     catch (...) { session.stop_on_error("Unexpected navigation telemetry event failure"); }
 }
 
-SCSAPI_VOID NavigationGameSession::on_channel(scs_string_t name, scs_u32_t,
+SCSAPI_VOID NavigationGameSession::on_channel(scs_string_t, scs_u32_t,
     const scs_value_t* value, scs_context_t context) noexcept
 {
-    auto& session = *static_cast<NavigationGameSession*>(context);
+    const auto& binding = *static_cast<const ChannelBinding*>(context);
+    auto& session = *binding.session;
     if (session.failed_) return;
 #ifdef LINK_ETS2_NAV_GAME_PROBE
     ++probe_metrics.channel_callbacks;
 #endif
-    try { session.channel(name, value); }
+    try { session.channel(binding, value); }
     catch (const std::exception& error) { session.stop_on_error(error.what()); }
     catch (...) { session.stop_on_error("Unexpected navigation telemetry channel failure"); }
 }
@@ -115,11 +174,15 @@ void NavigationGameSession::event(scs_event_t event, const void* info)
     case SCS_TELEMETRY_EVENT_started:
         sampled_.paused = event == SCS_TELEMETRY_EVENT_paused;
         break;
-    case SCS_TELEMETRY_EVENT_frame_start:
-        sampled_.time = static_cast<const scs_telemetry_frame_start_t*>(info)->simulation_time;
+    case SCS_TELEMETRY_EVENT_frame_start: {
+        const auto& frame = *static_cast<const scs_telemetry_frame_start_t*>(info);
+        sampled_.time = frame.simulation_time;
+        sampled_.paused_time = frame.paused_simulation_time;
+        sampled_.render_time = frame.render_time;
         break;
+    }
     case SCS_TELEMETRY_EVENT_gameplay:
-        fine(*static_cast<const scs_telemetry_gameplay_event_t*>(info));
+        gameplay(*static_cast<const scs_telemetry_gameplay_event_t*>(info));
         break;
     case SCS_TELEMETRY_EVENT_frame_end:
         frame_end();
@@ -127,36 +190,65 @@ void NavigationGameSession::event(scs_event_t event, const void* info)
     }
 }
 
-void NavigationGameSession::channel(scs_string_t name, const scs_value_t* value)
+void NavigationGameSession::channel(const ChannelBinding& binding, const scs_value_t* value)
 {
-    if (std::strcmp(name, SCS_TELEMETRY_TRUCK_CHANNEL_world_placement) == 0) {
-        sampled_.placement = {true, std::nullopt};
-        if (value) {
-            const auto& placement = value->value_dplacement;
-            sampled_.placement.value = Placement{placement.position.x, placement.position.y,
-                placement.position.z, placement.orientation.heading};
-        }
-    } else {
-        sampled_.speed = {true, value ? std::optional{value->value_float.value} : std::nullopt};
-    }
+    auto report = value ? std::optional{fields::copy_value(binding.field->type, *value)} : std::nullopt;
+    const auto previous = channels_->find(binding.key);
+    if (previous != channels_->end() && previous->second == report)
+        return;
+    if (channels_.use_count() != 1)
+        channels_ = std::make_shared<ChannelValues>(*channels_);
+    channels_->insert_or_assign(binding.key, std::move(report));
 }
 
 void NavigationGameSession::configure(const scs_telemetry_configuration_t& configuration)
 {
-    if (std::strcmp(configuration.id, SCS_TELEMETRY_CONFIG_truck) != 0)
+    const std::string_view id(configuration.id);
+    if (id == SCS_TELEMETRY_CONFIG_job) {
+        auto next = copy_configuration(configuration.attributes, fields::Job);
+        if (!job_.known || !job_.value || !next.value || *job_.value != *next.value)
+            job_ = std::move(next);
         return;
+    }
 
-    truck_ = {true, std::nullopt};
-    if (!configuration.attributes->name)
-        truck_.value.emplace();
-    else if (const auto name = attribute(configuration.attributes, SCS_TELEMETRY_CONFIG_ATTRIBUTE_name,
-            SCS_VALUE_TYPE_string); name && name->value_string.value)
-        truck_.value.emplace(name->value_string.value);
+    std::uint8_t slot;
+    fields::ConfigScope scope;
+    if (id == SCS_TELEMETRY_CONFIG_truck) {
+        slot = truck_config;
+        scope = fields::Truck;
+    } else if (id == SCS_TELEMETRY_CONFIG_controls) {
+        slot = controls_config;
+        scope = fields::Controls;
+    } else if (id == SCS_TELEMETRY_CONFIG_hshifter) {
+        slot = shifter_config;
+        scope = fields::Shifter;
+        const auto count = attribute(configuration.attributes, "selector.count", SCS_U32_NIL);
+        if (count) {
+            if (count->type != SCS_VALUE_TYPE_u32 || count->value_u32.value > fields::Selectors)
+                throw std::runtime_error("Invalid SCS h-shifter selector count");
+            register_channels(selector_bindings_ + count->value_u32.value);
+        }
+    } else if (id == SCS_TELEMETRY_CONFIG_trailer && !numbered_first_trailer_) {
+        slot = first_trailer_config;
+        scope = fields::Trailer;
+    } else if (id.starts_with("trailer.") && id.size() == 9 && id.back() >= '0' &&
+            id.back() < '0' + fields::Trailers) {
+        slot = first_trailer_config + static_cast<std::uint8_t>(id.back() - '0');
+        if (slot == first_trailer_config) numbered_first_trailer_ = true;
+        scope = fields::Trailer;
+    } else {
+        return;
+    }
+    auto next = copy_configuration(configuration.attributes, scope);
+    auto& previous = vehicles_[slot];
+    if (!previous.known || !previous.value || !next.value || *previous.value != *next.value)
+        previous = std::move(next);
 }
 
 void NavigationGameSession::frame_end()
 {
-    NavigationState next{sampled_, truck_, {}, {}};
+    NavigationState next{sampled_, vehicles_, {}, {}, game_, job_};
+    next.telemetry.channels = channels_;
     if (sampled_.paused) {
         if (committed_) {
             next.route = committed_->route;
@@ -172,16 +264,19 @@ void NavigationGameSession::frame_end()
     publish(std::move(next));
 }
 
-void NavigationGameSession::fine(const scs_telemetry_gameplay_event_t& gameplay)
+void NavigationGameSession::gameplay(const scs_telemetry_gameplay_event_t& event)
 {
-    if (std::strcmp(gameplay.id, SCS_TELEMETRY_GAMEPLAY_EVENT_player_fined) != 0)
-        return;
-    const auto amount = attribute(gameplay.attributes, SCS_TELEMETRY_GAMEPLAY_EVENT_ATTRIBUTE_fine_amount,
-        SCS_VALUE_TYPE_s64);
-    const auto offence = attribute(gameplay.attributes, SCS_TELEMETRY_GAMEPLAY_EVENT_ATTRIBUTE_fine_offence,
-        SCS_VALUE_TYPE_string);
-    if (!amount || !offence || !offence->value_string.value)
-        throw std::runtime_error("A player.fined event is missing fine.amount or fine.offence");
+    std::uint8_t type = 0;
+    std::vector<fields::Bytes> payload_fields;
+    for (const auto& field : fields::event_fields()) {
+        if (field.event != event.id) continue;
+        type = field.type;
+        const auto value = attribute(event.attributes, field.name);
+        if (!value)
+            throw std::runtime_error("A " + std::string(field.event) + " event is missing " + std::string(field.name));
+        payload_fields.push_back(fields::copy_value(field.value_type, *value));
+    }
+    if (type == 0) return;
 
     const auto connection = poll();
     if (connection == GamePipeSender::Connection::listening)
@@ -191,9 +286,7 @@ void NavigationGameSession::fine(const scs_telemetry_gameplay_event_t& gameplay)
             write_full_state();
         if (!transmitted_)
             return;
-        const auto payload = encode_fine(sampled_.time, amount->value_s64.value,
-            offence->value_string.value, committed_->telemetry);
-        send(fine_type, payload);
+        send(type, encode_event(sampled_.time, payload_fields, committed_->telemetry));
     }
     catch (const std::length_error& error) {
         log(error.what());

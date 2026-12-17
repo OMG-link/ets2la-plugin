@@ -23,13 +23,13 @@ const char* result_name(GamePipeSender::SendResult result)
 
 void send_bad_message(const std::wstring& name, const std::wstring& kind)
 {
-    std::vector<std::uint8_t> message{2, 0};
+    std::vector<std::uint8_t> message{3, 0};
     if (kind == L"empty")
         message.resize(0);
     else if (kind == L"short")
         message.resize(1);
     else if (kind == L"version")
-        message[0] = 1;
+        message[0] = 2;
     else if (kind == L"type")
         message[1] = 1;
     else if (kind == L"oversize")

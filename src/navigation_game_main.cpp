@@ -1,4 +1,5 @@
 #include "navigation_game_session.hpp"
+#include "navigation_game_info.hpp"
 #include "navigation_game_sources.hpp"
 #include "prism/controllers/base_ctrl.hpp"
 #include "prism/controllers/game_ctrl.hpp"
@@ -44,7 +45,7 @@ bool scan_source(scs_log_t log, const char* unavailable, Scan scan)
 
 std::unique_ptr<link_ets2_nav::NavigationGameSession> link_ets2_nav::start_navigation_game(
     const scs_telemetry_init_params_v101_t& sdk, std::function<Route()> read_sdk_route,
-    std::function<Lights()> read_traffic_lights, const wchar_t* pipe_name)
+    std::function<Lights()> read_traffic_lights, const wchar_t* pipe_name, std::shared_ptr<const GameInfo> game)
 {
     const auto base = scan_source(sdk.common.log, "Game object sources are unavailable",
         prism::base_ctrl_u::scan_instance);
@@ -56,7 +57,7 @@ std::unique_ptr<link_ets2_nav::NavigationGameSession> link_ets2_nav::start_navig
 
     auto next = std::make_unique<NavigationGameSession>(sdk,
         [route, read = std::move(read_sdk_route)] { return route ? read() : std::nullopt; },
-        [lights, read = std::move(read_traffic_lights)] { return lights ? read() : std::nullopt; }, pipe_name);
+        [lights, read = std::move(read_traffic_lights)] { return lights ? read() : std::nullopt; }, pipe_name, std::move(game));
     if (!next->start())
         return {};
     return next;
@@ -70,7 +71,9 @@ SCSAPI_RESULT scs_telemetry_init(scs_u32_t version, const scs_telemetry_init_par
     try {
         if (!ets2la_plugin::supports_game_version(sdk.common.game_name))
             throw std::runtime_error("LinkEts2Nav.Game does not support this game version");
-        auto next = link_ets2_nav::start_navigation_game(sdk, read_route, read_lights);
+        auto game = std::make_shared<const link_ets2_nav::GameInfo>(link_ets2_nav::read_game_info(sdk, version));
+        auto next = link_ets2_nav::start_navigation_game(sdk, read_route, read_lights,
+            link_ets2_nav::NavigationGameSession::default_pipe_name, std::move(game));
         if (!next)
             return SCS_RESULT_generic_error;
         session = std::move(next);
