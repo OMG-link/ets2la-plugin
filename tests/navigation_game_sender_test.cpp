@@ -271,7 +271,7 @@ void configuration(const std::string& id, const std::string& mode, int seed, uns
         for (auto item = definitions.rbegin(); item != definitions.rend(); ++item) {
             if ((item->scope & scope) == 0) continue;
             const auto count = item->index_count == 0 ? 1 :
-                item->index_count == fields::Wheels ? wheels : 2;
+                item->index_count == fields::ConfiguredWheels ? wheels : 2;
             for (std::uint32_t i = count; i != 0; --i) {
                 auto value = sample_value(item->type, seed + item->id + i - 1, strings, item->name);
                 if (item->name == "wheels.count") value.value_u32.value = wheels;

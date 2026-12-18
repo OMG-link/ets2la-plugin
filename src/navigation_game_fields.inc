@@ -1,6 +1,7 @@
 // Shared v3 wire IDs. Keep assigned IDs stable when adding fields.
 // Channel: id, scope, SDK name, type, indexed range (0 means scalar).
 // Attribute: id, applicable configurations, SDK name, type, indexed range.
+// ConfiguredWheels uses the wheels.count in that configuration.
 LIMIT(Trailers, 10)
 LIMIT(Wheels, 14)
 LIMIT(Selectors, 32)
@@ -142,12 +143,12 @@ ATTRIBUTE(0x1B, Truck, "cabin.position", FVector, 0)
 ATTRIBUTE(0x1C, Truck, "head.position", FVector, 0)
 ATTRIBUTE(0x1D, Vehicle, "hook.position", FVector, 0)
 ATTRIBUTE(0x1E, Vehicle, "wheels.count", U32, 0)
-ATTRIBUTE(0x1F, Vehicle, "wheel.position", FVector, Wheels)
-ATTRIBUTE(0x20, Vehicle, "wheel.steerable", Bool, Wheels)
-ATTRIBUTE(0x21, Vehicle, "wheel.simulated", Bool, Wheels)
-ATTRIBUTE(0x22, Vehicle, "wheel.radius", Float, Wheels)
-ATTRIBUTE(0x23, Vehicle, "wheel.powered", Bool, Wheels)
-ATTRIBUTE(0x24, Vehicle, "wheel.liftable", Bool, Wheels)
+ATTRIBUTE(0x1F, Vehicle, "wheel.position", FVector, ConfiguredWheels)
+ATTRIBUTE(0x20, Vehicle, "wheel.steerable", Bool, ConfiguredWheels)
+ATTRIBUTE(0x21, Vehicle, "wheel.simulated", Bool, ConfiguredWheels)
+ATTRIBUTE(0x22, Vehicle, "wheel.radius", Float, ConfiguredWheels)
+ATTRIBUTE(0x23, Vehicle, "wheel.powered", Bool, ConfiguredWheels)
+ATTRIBUTE(0x24, Vehicle, "wheel.liftable", Bool, ConfiguredWheels)
 ATTRIBUTE(0x25, Shifter, "selector.count", U32, 0)
 ATTRIBUTE(0x26, Shifter, "slot.gear", S32, SdkIndex)
 ATTRIBUTE(0x27, Shifter, "slot.handle.position", U32, SdkIndex)

@@ -19,6 +19,7 @@ enum class ChannelScope { General, Truck, Trailer, Job };
 enum ConfigScope : std::uint8_t { Truck = 1, Trailer = 2, Vehicle = Truck | Trailer, Controls = 4, Shifter = 8, Job = 16 };
 
 inline constexpr std::uint32_t SdkIndex = SCS_U32_NIL;
+inline constexpr std::uint32_t ConfiguredWheels = SdkIndex - 1; // Range comes from wheels.count.
 #define LIMIT(name, count) inline constexpr std::uint8_t name = count;
 #define CHANNEL(...)
 #define ATTRIBUTE(...)

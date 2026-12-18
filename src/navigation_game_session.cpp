@@ -31,6 +31,7 @@ Configuration copy_configuration(const scs_named_value_t* attributes, fields::Co
     if (!attributes)
         return {true, nullptr};
 
+    const auto wheel_count = attribute(attributes, SCS_TELEMETRY_CONFIG_ATTRIBUTE_wheel_count, SCS_U32_NIL);
     auto copied = std::make_shared<Attributes>();
     for (auto item = attributes; item->name; ++item) {
         const auto entries = fields::attributes();
@@ -47,6 +48,10 @@ Configuration copy_configuration(const scs_named_value_t* attributes, fields::Co
                 continue;
             if (index != fields::SdkIndex)
                 throw std::runtime_error("Unexpected index on scalar SCS configuration attribute");
+        } else if (field->index_count == fields::ConfiguredWheels) {
+            if (!wheel_count || wheel_count->type != SCS_VALUE_TYPE_u32 ||
+                index == fields::SdkIndex || index >= wheel_count->value_u32.value)
+                throw std::runtime_error("SCS wheel configuration index is outside its reported wheel count");
         } else if (index >= field->index_count) {
             throw std::runtime_error("SCS configuration attribute index is outside its SDK range");
         }
